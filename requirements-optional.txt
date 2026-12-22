@@ -1,0 +1,2 @@
+# Optional dependency for the Keras Autoencoder model (--include-autoencoder)
+tensorflow>=2.16,<3.0
