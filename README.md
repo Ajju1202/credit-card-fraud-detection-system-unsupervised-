@@ -29,9 +29,10 @@ Dataset source: [Kaggle — Credit Card Fraud Detection](https://www.kaggle.com/
 Because the dataset is extremely imbalanced, the pipeline reports:
 
 - **ROC-AUC**
-- **Average Precision (PR-AUC)** — emphasized for rare-event detection
-- **Precision@K** (default `K=100`, automatically clamped on smaller datasets)
+- **Average Precision (PR-AUC)** — emphasized for rare-event detection and used to rank models
+- **Precision@K** (aligned `Precision_at_K` + `K_Used` columns across all models, even when One-Class SVM uses a smaller test subset)
 - **Confusion Matrix & Classification Report** (for Isolation Forest and LOF)
+- **Missing-value resilience** — median imputation + `StandardScaler` fit strictly on training data
 
 ---
 
@@ -66,15 +67,16 @@ pip install -r requirements-optional.txt
 
 ## How to Run
 
-Run the core anomaly detection pipeline (Isolation Forest, LOF, One-Class SVM) plus 2D PCA & t-SNE projections:
+Run the core anomaly detection pipeline (Isolation Forest, LOF, One-Class SVM) plus 2D PCA/t-SNE projections and ROC/PR curves:
 
 ```bash
 python frauddetection.py --data-csv creditcard.csv
 ```
 
-Include the optional Keras Autoencoder:
+Train anomaly detectors strictly on normal (`Class == 0`) transactions or include the optional Keras Autoencoder:
 
 ```bash
+python frauddetection.py --data-csv creditcard.csv --train-normal-only
 python frauddetection.py --data-csv creditcard.csv --include-autoencoder --autoencoder-epochs 20
 ```
 
@@ -92,12 +94,14 @@ python frauddetection.py \
   --top-k 100
 ```
 
-By default, charts are rendered headlessly and saved under `outputs/`:
+By default, charts, metrics, and metadata are rendered headlessly and saved under `outputs/`:
 - `outputs/pca_2d.png`
 - `outputs/tsne_2d.png`
+- `outputs/roc_pr_curves.png`
 - `outputs/model_comparison.csv`
+- `outputs/run_metadata.json`
 
-Pass `--show` to open interactive chart windows, or `--skip-projections` to skip PCA/t-SNE plotting.
+Pass `--show` to open interactive chart windows, `--skip-projections` to skip PCA/t-SNE, or `--skip-plots` to skip all PNG generation.
 
 ---
 
