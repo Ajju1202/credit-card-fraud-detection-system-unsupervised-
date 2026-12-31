@@ -19,7 +19,8 @@ Dataset source: [Kaggle — Credit Card Fraud Detection](https://www.kaggle.com/
 
 - **Isolation Forest** (`scikit-learn`)
 - **Local Outlier Factor (LOF)** (`scikit-learn`, evaluated transductively on the test split)
-- **One-Class SVM** (`scikit-learn`, trained/evaluated on configurable subsets)
+- **One-Class SVM** (`scikit-learn`, trained/evaluated on reproducible bounded subsets)
+- **PCA Reconstruction** (`scikit-learn`, fast linear autoencoder baseline scored via reconstruction MSE)
 - **Autoencoder** (optional `tensorflow.keras` neural network via `--include-autoencoder`)
 
 ---
@@ -31,7 +32,7 @@ Because the dataset is extremely imbalanced, the pipeline reports:
 - **ROC-AUC**
 - **Average Precision (PR-AUC)** — emphasized for rare-event detection and used to rank models
 - **Precision@K** (aligned `Precision_at_K` + `K_Used` columns across all models, even when One-Class SVM uses a smaller test subset)
-- **Confusion Matrix & Classification Report** (for Isolation Forest and LOF)
+- **Precision, Recall, F1, and Alerts** (logged and saved across every evaluated model in `model_comparison.csv`)
 - **Missing-value resilience** — median imputation + `StandardScaler` fit strictly on training data
 
 ---
@@ -67,17 +68,27 @@ pip install -r requirements-optional.txt
 
 ## How to Run
 
-Run the core anomaly detection pipeline (Isolation Forest, LOF, One-Class SVM) plus 2D PCA/t-SNE projections and ROC/PR curves:
+Run the core anomaly detection pipeline (Isolation Forest, LOF, One-Class SVM, PCA Reconstruction) plus 2D PCA/t-SNE projections, ROC/PR curves, and `best_model.joblib` persistence:
 
 ```bash
 python frauddetection.py --data-csv creditcard.csv
 ```
 
-Train anomaly detectors strictly on normal (`Class == 0`) transactions or include the optional Keras Autoencoder:
+Train inductive anomaly detectors strictly on normal (`Class == 0`) transactions or include the optional Keras Autoencoder:
 
 ```bash
 python frauddetection.py --data-csv creditcard.csv --train-normal-only
 python frauddetection.py --data-csv creditcard.csv --include-autoencoder --autoencoder-epochs 20
+```
+
+Score a transactions CSV (with or without `Class`) using the saved inductive model bundle without retraining:
+
+```bash
+python frauddetection.py \
+  --score-only \
+  --model-bundle outputs/best_model.joblib \
+  --data-csv creditcard.csv \
+  --output-csv outputs/scored_transactions.csv
 ```
 
 Useful CLI options:
@@ -90,15 +101,17 @@ python frauddetection.py \
   --random-state 42 \
   --ocsvm-train-size 20000 \
   --ocsvm-test-size 10000 \
+  --pca-recon-components 15 \
   --alert-percentile 99.8 \
   --top-k 100
 ```
 
-By default, charts, metrics, and metadata are rendered headlessly and saved under `outputs/`:
+By default, charts, metrics, model artifacts, and metadata are rendered headlessly and saved under `outputs/`:
 - `outputs/pca_2d.png`
 - `outputs/tsne_2d.png`
 - `outputs/roc_pr_curves.png`
 - `outputs/model_comparison.csv`
+- `outputs/best_model.joblib`
 - `outputs/run_metadata.json`
 
 Pass `--show` to open interactive chart windows, `--skip-projections` to skip PCA/t-SNE, or `--skip-plots` to skip all PNG generation.

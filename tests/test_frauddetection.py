@@ -46,6 +46,11 @@ def test_load_dataset_validates_file_columns_and_binary_target(tmp_path: Path) -
     with pytest.raises(ValueError, match="binary target"):
         fd.load_dataset(bad_target_csv)
 
+    nan_target_csv = tmp_path / "nan_target.csv"
+    pd.DataFrame({"V1": [1.0, 2.0], "Class": [0.0, np.nan]}).to_csv(nan_target_csv, index=False)
+    with pytest.raises(ValueError, match="missing values"):
+        fd.load_dataset(nan_target_csv)
+
 
 def test_compute_contamination_handles_edge_cases() -> None:
     assert fd.compute_contamination(pd.Series([0, 0, 0, 1])) == pytest.approx(0.25)
@@ -101,16 +106,57 @@ def test_pca_and_tsne_projections_save_plots(tmp_path: Path) -> None:
     assert pca_path.is_file() and pca_path.stat().st_size > 0
     assert tsne_path.is_file() and tsne_path.stat().st_size > 0
 
+    with pytest.raises(ValueError, match="sample_size"):
+        fd.run_pca_projection(X_scaled, y, pca_path, sample_size=0, no_show=True)
+
 
 def test_validation_guards_on_evaluators() -> None:
     X = np.zeros((10, 4))
     y = pd.Series([0] * 9 + [1])
     with pytest.raises(ValueError, match="alert_percentile"):
         fd.evaluate_isolation_forest(X, X, y, y, alert_percentile=100.0)
+    with pytest.raises(ValueError, match="n_neighbors"):
+        fd.evaluate_lof(X, y, y, n_neighbors=0)
     with pytest.raises(ValueError, match="train_subset_size"):
         fd.evaluate_ocsvm(X, X, y, y, train_subset_size=0)
+    with pytest.raises(ValueError, match="pca_recon_components"):
+        fd.evaluate_pca_reconstruction(X, X, y, y, n_components=5)
     with pytest.raises(ValueError, match="epochs"):
         fd.evaluate_autoencoder(X, X, y, epochs=0)
+    with pytest.raises(ValueError, match="y_train is required"):
+        fd.evaluate_autoencoder(X, X, y, train_normal_only=True, y_train=None)
+
+
+def test_ocsvm_random_subsampling_is_reproducible_on_ordered_inputs() -> None:
+    df = _make_synthetic_transactions(n_normal=120, n_fraud=20).sort_values("Class")
+    X = df.drop(columns=["Time", "Class"]).to_numpy()
+    y = df["Class"].reset_index(drop=True)
+
+    m1, s1, y1 = fd.evaluate_ocsvm(
+        X, X, y, y, train_subset_size=50, test_subset_size=40, alert_percentile=85.0, random_state=7, top_k=10
+    )
+    m2, s2, y2 = fd.evaluate_ocsvm(
+        X, X, y, y, train_subset_size=50, test_subset_size=40, alert_percentile=85.0, random_state=7, top_k=10
+    )
+
+    assert np.allclose(s1, s2)
+    assert y1.index.equals(y2.index)
+    assert set(y1.unique()) == {0, 1}
+    assert m1["Alerts"] > 0
+    assert m1["Precision"] == pytest.approx(m2["Precision"])
+
+
+def test_evaluate_pca_reconstruction_separates_anomalies() -> None:
+    df = _make_synthetic_transactions(n_normal=180, n_fraud=20)
+    X_train, X_test, y_train, y_test, _ = fd.split_and_scale(df, test_size=0.25, random_state=42)
+    metrics, scores = fd.evaluate_pca_reconstruction(
+        X_train, X_test, y_train, y_test, n_components=3, alert_percentile=90.0, top_k=10, train_normal_only=True
+    )
+
+    assert len(scores) == len(y_test)
+    assert metrics["Model"] == "PCA Reconstruction"
+    assert metrics["ROC_AUC"] > 0.85
+    assert metrics["Alerts"] > 0
 
 
 def test_evaluate_autoencoder_reports_missing_tensorflow(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -126,7 +172,7 @@ def test_evaluate_autoencoder_reports_missing_tensorflow(monkeypatch: pytest.Mon
         fd.evaluate_autoencoder(np.zeros((10, 4)), np.zeros((5, 4)), pd.Series([0, 0, 1, 0, 0]))
 
 
-def test_run_pipeline_end_to_end_aligns_precision_at_k_and_curves(tmp_path: Path) -> None:
+def test_run_pipeline_end_to_end_aligns_precision_at_k_and_bundle_scoring(tmp_path: Path) -> None:
     df = _make_synthetic_transactions()
     df.loc[2, "V2"] = np.nan  # confirm end-to-end NaN tolerance
     csv_path = tmp_path / "creditcard.csv"
@@ -149,10 +195,16 @@ def test_run_pipeline_end_to_end_aligns_precision_at_k_and_curves(tmp_path: Path
         no_show=True,
     )
 
-    assert set(comparison["Model"]) == {"Isolation Forest", "Local Outlier Factor", "One-Class SVM"}
-    assert "Precision_at_K" in comparison.columns
-    assert "K_Used" in comparison.columns
+    assert set(comparison["Model"]) == {
+        "Isolation Forest",
+        "Local Outlier Factor",
+        "One-Class SVM",
+        "PCA Reconstruction",
+    }
+    for col in ("Precision_at_K", "K_Used", "Precision", "Recall", "F1", "Alerts"):
+        assert col in comparison.columns
     assert not comparison["Precision_at_K"].isna().any()
+    assert not comparison["F1"].isna().any()
     assert int(comparison.loc[comparison["Model"] == "One-Class SVM", "K_Used"].iloc[0]) == 30
     assert (comparison["ROC_AUC"] >= 0.0).all()
     assert (comparison["ROC_AUC"] <= 1.0).all()
@@ -163,6 +215,7 @@ def test_run_pipeline_end_to_end_aligns_precision_at_k_and_curves(tmp_path: Path
         "tsne_2d.png",
         "roc_pr_curves.png",
         "model_comparison.csv",
+        "best_model.joblib",
         "run_metadata.json",
     ):
         path = output_dir / filename
@@ -172,6 +225,17 @@ def test_run_pipeline_end_to_end_aligns_precision_at_k_and_curves(tmp_path: Path
     metadata = json.loads((output_dir / "run_metadata.json").read_text(encoding="utf-8"))
     assert metadata["train_normal_only"] is True
     assert metadata["best_model_by_ap"] == comparison.iloc[0]["Model"]
+    assert metadata["best_inductive_model"] in fd.INDUCTIVE_MODELS
+
+    unlabeled_csv = tmp_path / "new_transactions.csv"
+    df.drop(columns=["Class"]).head(25).to_csv(unlabeled_csv, index=False)
+    scored_csv = tmp_path / "scored.csv"
+    scored = fd.score_from_bundle(output_dir / "best_model.joblib", unlabeled_csv, scored_csv)
+    assert scored_csv.is_file()
+    assert len(scored) == 25
+    assert {"AnomalyScore", "IsAlert"}.issubset(scored.columns)
+    assert scored["AnomalyScore"].is_monotonic_decreasing
+    assert set(scored["IsAlert"].unique()).issubset({0, 1})
 
 
 def test_run_pipeline_skip_plots(tmp_path: Path) -> None:
@@ -189,6 +253,10 @@ def test_run_pipeline_skip_plots(tmp_path: Path) -> None:
         skip_plots=True,
     )
     assert (output_dir / "model_comparison.csv").is_file()
+    assert (output_dir / "best_model.joblib").is_file()
     assert (output_dir / "run_metadata.json").is_file()
     assert not (output_dir / "roc_pr_curves.png").exists()
     assert not (output_dir / "pca_2d.png").exists()
+
+    with pytest.raises(ValueError, match="top_k"):
+        fd.run_pipeline(data_csv=csv_path, output_dir=output_dir, top_k=0, skip_plots=True)
